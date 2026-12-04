@@ -108,10 +108,12 @@ def decode_tags(blob):
             if size != 0:
                 raise ValueError(ERROR)
             items.append({"code": code, "value": b""})
+            if pos != len(data):
+                raise ValueError(ERROR)
             break
         if code not in KNOWN:
             raise ValueError(ERROR)
-        if code <= last:
+        if code < last:
             raise ValueError(ERROR)
         if code == last and code != TAGS["service"]:
             raise ValueError(ERROR)
@@ -126,14 +128,14 @@ def decode_tags(blob):
 def parse_frame(raw):
     """Header and a lenient tag scan; the version byte is judged later."""
     data = bytes(raw)
-    if len(data) < 5:
+    if len(data) < 6:
         raise ValueError(ERROR)
     code = data[1]
     if code not in CODES:
         raise ValueError(ERROR)
     size = int.from_bytes(data[4:6], "big")
     payload = data[6:]
-    if size > len(payload):
+    if size != len(payload):
         raise ValueError(ERROR)
     if len(payload) > MAX_PAYLOAD:
         raise ValueError(ERROR)
@@ -149,7 +151,9 @@ def parse_frame(raw):
 def allocate_session(used):
     """The smallest free session identifier, never zero."""
     taken = {int(value) for value in used}
-    sid = len(taken) + 1
+    sid = 1
+    while sid in taken:
+        sid += 1
     if sid > 0xFFFF:
         raise ValueError(ERROR)
     return sid
@@ -224,7 +228,7 @@ def open_walk(raw, table=None, now=0, policy=None):
     result["sid"] = frame["sid"]
 
     result["stage"] = "version"
-    if frame["version"] & 0xF0 != 0x10:
+    if frame["version"] != 0x11:
         result["stages"] = stages[:2]
         result["reason"] = "bad_version"
         return result
@@ -247,7 +251,7 @@ def open_walk(raw, table=None, now=0, policy=None):
             result["reason"] = "bad_tags"
             return result
     host = _first(tags, TAGS["host_uniq"])
-    if host is not None and not 1 <= len(host) <= 128:
+    if host is not None and not 1 <= len(host) <= MAX_HOST_UNIQ:
         result["stages"] = stages[:3]
         result["reason"] = "bad_tags"
         return result
@@ -269,7 +273,7 @@ def open_walk(raw, table=None, now=0, policy=None):
 
     result["stage"] = "session"
     code = frame["code"]
-    if code in (0x09, 0x07):
+    if code in (0x09, 0x07, 0x19):
         if frame["sid"] != 0:
             result["stages"] = stages[:4]
             result["reason"] = "session_id_forbidden"
@@ -307,7 +311,7 @@ def open_walk(raw, table=None, now=0, policy=None):
             return result
     elif code == 0x65:
         offer = ledger["offers"].get(host_key)
-        if offer is not None and offer["state"] != "offered":
+        if offer is None or offer["state"] != "offered":
             result["stages"] = stages[:4]
             result["reason"] = "unknown_offer"
             return result
@@ -349,7 +353,7 @@ def open_walk(raw, table=None, now=0, policy=None):
             result["stages"] = stages[:5]
             result["reason"] = "missing_service"
             return result
-    if code == 0x09 and not services:
+    if code == 0x19 and not services:
         result["stages"] = stages[:5]
         result["reason"] = "missing_service"
         return result
@@ -358,7 +362,7 @@ def open_walk(raw, table=None, now=0, policy=None):
         result["reason"] = "missing_ac_name"
         return result
 
-    blob = frame["sid"].to_bytes(2, "big") + frame["payload"]
+    blob = bytes([frame["code"]]) + frame["sid"].to_bytes(2, "big") + frame["payload"]
     result["state"] = "guarded"
     result["stage"] = "verdict"
     result["table"] = ledger
